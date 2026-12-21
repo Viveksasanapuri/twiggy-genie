@@ -1,0 +1,6 @@
+id,restaurant_id,name,description,cuisine,is_veg,jain_friendly,spice_level,allergens,price,prep_time_minutes,rating
+m1,r-meghana,Paneer Biryani,Spicy paneer dum biryani,Andhra,true,false,3,"dairy",249,18,4.5
+g1,r-green,Jain Dal Khichdi,No onion or garlic mild khichdi,North Indian,true,true,1,"dairy",189,15,4.3
+g2,r-green,Masala Dosa,Crispy dosa with potato masala,South Indian,true,false,2,"peanuts",119,12,4.2
+s1,r-spice,Chilli Chicken,Hot chicken starter,Indian,false,false,4,"soy",269,20,4.1
+s2,r-spice,Paneer 65,Spicy paneer starter,Indian,true,false,4,"dairy",219,16,4.0
