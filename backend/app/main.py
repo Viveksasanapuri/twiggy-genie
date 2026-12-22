@@ -6,6 +6,18 @@ from sqlalchemy.orm import Session
 from .db import Base, engine, get_db, SessionLocal
 from .models import User, Restaurant, Dish, CartItem, Order, Confirmation
 from datetime import datetime, timezone
+from fastapi.middleware.cors import CORSMiddleware
+
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=[
+        "https://twiggy-genie-frontend.vercel.app",
+        "https://twiggy-genie-frontend-7obce6ag3-personal-8f27.vercel.app",
+    ],
+    allow_credentials=True,
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
 
 def hash_password(password: str) -> str:
     salt=secrets.token_bytes(16); digest=hashlib.pbkdf2_hmac("sha256",password.encode(),salt,310000)
