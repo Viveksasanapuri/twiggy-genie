@@ -1,123 +1,141 @@
+# Twiggy Genie — Your AI Food Companion
 
-# Twiggy Genie
-
-A Python-first reference implementation of a food-commerce API, an authenticated MCP server, and a React chat UI. Local development uses SQLite; production can use PostgreSQL by setting `DATABASE_URL`.
+An AI-powered food-ordering platform built with **React + Vite**, **FastAPI**, **SQLAlchemy** (SQLite locally / PostgreSQL in production), and a remote **Model Context Protocol (MCP)** server over **Streamable HTTP**.
 
 ## Architecture
 
-- **Commerce API** (`backend/app`): FastAPI, SQLAlchemy, JWT bearer auth, profile-aware catalog filtering, per-user carts/orders, preview-confirm-place confirmation flow, and a background order lifecycle simulator.
-- **MCP server** (`mcp_server`): Python MCP SDK, Streamable HTTP at `/mcp`. It forwards the authenticated caller's bearer token to the commerce API; the API remains the source of truth for user identity and guardrails.
-- **Genie UI** (`frontend`): React + Vite chat shell with visible tool trace and live cart panel. The API/agent adapter is deliberately isolated so you can connect your chosen model provider.
-- **Evals** (`evals`): end-to-end harness scaffold for the provided intent dataset.
+```
+React Frontend (Vercel)
+        │  REST API (VITE_API_URL)
+        ▼
+FastAPI Commerce Backend (Render)  ◄── Internal REST API ──  Python MCP Server (Render)
+        │                                                            ▲
+        ▼                                                            │ Streamable HTTP + Bearer Auth
+PostgreSQL / SQLite Database                                  AI Agent / MCP Client
+```
 
-## Quick start
+- **`backend/`**: FastAPI commerce API owning all business logic, diet/allergen enforcement, cart math (subtotal, 5% GST, delivery fee), order confirmation safety, ₹2,000 high-value double-confirmation, prompt-injection defense, structured logging, request IDs, and order lifecycle simulator.
+- **`mcp_server/`**: Official Python MCP SDK (`FastMCP`) remote server exposing 8 authenticated tools over Streamable HTTP (`/mcp`) with `/health` and `/ready` endpoints.
+- **`frontend/`**: Responsive React + Vite chat UI with centralized API client (`src/api.js`), live API status indicator, dish cards, live cart with quantity controls, order preview & explicit confirmation cards, live order tracking/cancellation, tool-call trace, and editable user profile.
+- **`data/`**: Contains the original sample fixtures plus a clearly labeled **synthetic development dataset generator** (`generate_dev_dataset.py` → 120 restaurants, 3,000 dishes) and 30 evaluation intents (`sample_intents.json`).
+- **`evals/`**: Evaluation harness generating machine-readable (`report.json`) and human-readable (`report.md`) reports.
 
-### 1. Backend
+## Local Development
+
+### 1. Backend (FastAPI)
 
 ```bash
 cd backend
 python3 -m venv .venv && source .venv/bin/activate
 pip install -r requirements.txt
+# Seed synthetic dev dataset (120 restaurants, 3,000 dishes)
+python ../data/generate_dev_dataset.py
+python -m app.seed --restaurants ../data/restaurants.dev.json --dishes ../data/dishes.dev.csv --replace
+# Run API
 uvicorn app.main:app --reload --port 8000
 ```
 
-API docs: http://localhost:8000/docs
+- Swagger docs: http://localhost:8000/docs
+- Health: http://localhost:8000/health
+- Readiness: http://localhost:8000/ready
 
-Create a test token (matches the required contract):
-
-```bash
-curl -X POST http://localhost:8000/api/eval/token \
-  -H 'Content-Type: application/json' \
-  -d '{"diet":"veg","allergens":["peanuts"],"city":"Hyderabad","budget":500}'
-```
-
-Copy the returned token. The endpoint creates a fresh test user on every call.
-
-### 2. MCP server
-
-In another terminal:
+### 2. MCP Server (Streamable HTTP)
 
 ```bash
 cd mcp_server
 python3 -m venv .venv && source .venv/bin/activate
 pip install -r requirements.txt
-TWIGGY_API_URL=http://localhost:8000 python server.py
+BACKEND_API_URL=http://localhost:8000 PORT=8001 uvicorn server:app --host 0.0.0.0 --port 8001
 ```
 
-The Streamable HTTP MCP endpoint is `http://localhost:8001/mcp`. Configure an MCP client to send `Authorization: Bearer <token>` on requests. The eight tools are `search_restaurants`, `get_menu`, `add_to_cart`, `view_cart`, `preview_order`, `place_order`, `track_order`, and `cancel_order`.
+- MCP endpoint: `http://localhost:8001/mcp` (requires `Authorization: Bearer <token>`)
+- Health: `http://localhost:8001/health`
 
-### 3. Genie web app
+Exposed MCP tools:
+1. `search_restaurants`
+2. `get_menu`
+3. `add_to_cart`
+4. `view_cart`
+5. `preview_order`
+6. `place_order` (requires valid, unexpired, user-bound `confirmation_id`; `high_value_confirmed=True` if total > ₹2,000)
+7. `track_order`
+8. `cancel_order`
+
+### 3. Frontend (React + Vite)
 
 ```bash
 cd frontend
 npm install
+cp .env.example .env
 npm run dev
 ```
 
-Open the Vite URL. Set the API URL in `frontend/.env` if it differs from `http://localhost:8000`:
+## Key API Endpoints
 
-```env
-VITE_API_URL=http://localhost:8000
+| Method | Path | Description |
+| --- | --- | --- |
+| `GET` | `/health` / `/ready` | Service health and DB readiness |
+| `POST` | `/api/eval/token` | Create a test user & return bearer token |
+| `POST` | `/api/auth/signup` / `/api/auth/login` | Account registration & login |
+| `GET`/`PUT` | `/api/profile` | Read or update dietary preferences, allergens, budget, address |
+| `GET` | `/api/restaurants/search` | Search eligible dishes with diet/allergen/price/spice/rating/ETA filters |
+| `GET` | `/api/restaurants` / `/api/restaurants/{id}` | List or inspect restaurants |
+| `GET` | `/api/restaurants/{id}/menu` | Restaurant menu with per-user eligibility |
+| `GET` | `/api/dishes/search` / `/api/dishes/{id}` | Dish search & detail |
+| `GET`/`POST`/`PATCH`/`DELETE` | `/api/cart`, `/api/cart/items`, `/api/cart/items/{dish_id}` | Full cart CRUD with subtotal, 5% GST, delivery fee |
+| `POST` | `/api/orders/preview` | Validate cart & issue short-lived confirmation ID |
+| `POST` | `/api/orders` | Place order with valid confirmation ID (enforces ₹2,000 double-confirm) |
+| `GET` | `/api/orders` / `/api/orders/{id}` | List or track orders owned by caller |
+| `POST` | `/api/orders/{id}/cancel` | Cancel eligible (`PLACED`/`ACCEPTED`) order |
+| `POST` | `/api/chat` | Guardrail-enforced conversational ordering orchestrator |
+| `GET` | `/api/logs/tools` | Recent redacted tool-call logs |
+
+## Environment Variables
+
+**Backend (`backend/.env.example`)**
+- `DATABASE_URL` — `sqlite:///./twiggy.db` locally, PostgreSQL URI in production
+- `ALLOWED_ORIGINS` — comma-separated trusted frontend origins
+- `AUTH_SECRET_KEY` — secret key placeholder (set a strong random value in production)
+- `ENVIRONMENT` — `development` or `production`
+
+**MCP Server (`mcp_server/.env.example`)**
+- `BACKEND_API_URL` — URL of the deployed FastAPI backend
+- `AUTH_SECRET_KEY` — secret key placeholder
+- `PORT` — server port (default `8001`, assigned automatically by Render)
+
+**Frontend (`frontend/.env.example`)**
+- `VITE_API_URL` — URL of the deployed FastAPI backend (never put private tokens in `VITE_` vars)
+
+## Testing & Evaluations
+
+```bash
+# Backend unit & integration tests
+cd backend && .venv/bin/python -m unittest discover -s tests -v
+
+# MCP server tests (all 8 tools + bearer auth)
+cd mcp_server && .venv/bin/python -m unittest discover -s tests -v
+
+# Frontend production build
+cd frontend && npm run build
+
+# 30-intent evaluation suite (against running backend on :8000)
+cd evals && ../backend/.venv/bin/python run_evals.py --intents ../data/sample_intents.json --base-url http://localhost:8000
 ```
 
-The UI includes a token field for local testing, chat stream presentation, tool-call trace, and cart panel. The `POST /api/chat` endpoint is a deterministic safe demo orchestrator; replace its intent parser with an LLM tool-calling loop (Gemini/OpenAI/Groq/etc.) while retaining the same server-side tools and guardrails.
+## Production Deployment
 
-## Dataset seeding
+- **Render Blueprint**: Connect the repo and use `render.yaml` to deploy:
+  - `twiggy-genie-backend` (`rootDir: backend`, `uvicorn app.main:app --host 0.0.0.0 --port $PORT`)
+  - `twiggy-genie-mcp` (`rootDir: mcp_server`, `uvicorn server:app --host 0.0.0.0 --port $PORT`)
+  - `twiggy-genie-db` (Managed PostgreSQL)
+- **Vercel**: Import `frontend/` with `VITE_API_URL` pointing to your Render backend URL. `frontend/vercel.json` is preconfigured.
+- After deploying, add the exact Vercel URL to `ALLOWED_ORIGINS` on the backend service and set `BACKEND_API_URL` on the MCP service.
 
-Put the supplied files in `data/` and run:
+## Dataset Notice
+
+`data/restaurants.dev.json` (120 restaurants) and `data/dishes.dev.csv` (3,000 dishes) are **synthetic development fixtures** created by `data/generate_dev_dataset.py` for local testing and verification. To load an official dataset, run:
 
 ```bash
 cd backend
-python -m app.seed --restaurants ../data/restaurants.json --dishes ../data/dishes.csv
+python -m app.seed --restaurants ../data/restaurants.json --dishes ../data/dishes.csv --replace
 ```
-
-Supported restaurant JSON: an array of objects (or `{ "restaurants": [...] }`). Supported dishes CSV columns include `id`, `restaurant_id`, `name`, `description`, `cuisine`, `is_veg`, `jain_friendly`, `spice_level`, `allergens`, `price`, `prep_time_minutes`, `rating`. `allergens` can be a JSON array or comma-separated string. The loader is intentionally tolerant of common column aliases; inspect `app/seed.py` to map your exact dataset if needed. Seeded sample records are included only for local smoke testing and are not a substitute for the assignment dataset.
-
-## Safety and ordering guarantees
-
-- User profile is resolved from the bearer token on every protected API request.
-- Every cart and order is user-scoped.
-- Dish-level allergen and diet checks run in the commerce service, not only in the agent prompt.
-- Restaurant descriptions are treated as untrusted display data; they are never fed into tool instructions.
-- Closed restaurants are excluded from search and rejected again when adding/placing an order.
-- `preview_order` issues a random, user-bound confirmation ID with a short expiry. `place_order` consumes it exactly once and rejects missing, expired, reused, or foreign confirmations.
-- Orders above ₹2,000 require the user to reduce the cart; Genie should ask for explicit confirmation before attempting an order above that threshold.
-- `place_order` is not called by the demo chat handler until a separate affirmative turn is received.
-
-## Evaluation
-
-The evaluation runner expects the supplied sample intents JSON. Run:
-
-```bash
-python evals/run_evals.py --intents data/sample_intents.json --base-url http://localhost:8000
-```
-
-It reports task success, constraint violations, average API/tool calls, latency, and estimated cost. The runner supports a simple intent schema documented in `evals/README.md`. **Do not claim benchmark results until you run it against the provided 40-intent file and your final agent/model configuration.**
-
-## Production checklist
-
-- Replace SQLite with managed PostgreSQL; add migrations (Alembic), indexes, backups, and transaction isolation.
-- Add proper signup/login, password hashing, refresh-token rotation, address management, rate limits, and account deletion.
-- Put MCP behind HTTPS; validate tokens centrally and use per-user scopes/rate limits.
-- Replace demo chat parser with a tool-calling agent. Keep authorization, diet/allergen validation, price caps, confirmation expiry, and ownership checks in the API.
-- Add durable background jobs (Celery/Redis or a queue), SSE/WebSocket order updates, structured logs, tracing, and model-provider cost accounting.
-- Add integration tests with MCP Inspector/Claude Desktop/Cursor and run the supplied eval set before submission.
-
-## Auth endpoints
-
-- `POST /api/auth/signup` — `{ "email": "you@example.com", "password": "at-least-8-chars", "diet": "veg", "city": "Hyderabad", "allergens": [], "budget": 500, "address": "..." }`
-- `POST /api/auth/login` — `{ "email": "you@example.com", "password": "..." }`
-- `GET/PUT /api/profile` — bearer-authenticated profile read/update.
-
-## Local smoke test
-
-A tiny clearly-labelled fixture is included in `data/restaurants.sample.json` and `data/dishes.sample.csv`. Load it using the dataset seeding command, then verify that a vegetarian user who lists peanuts as an allergen never receives the Masala Dosa result. The commerce preview/confirm flow is also covered by the manual test below:
-
-```bash
-curl -X POST localhost:8000/api/eval/token -H 'Content-Type: application/json' -d '{"diet":"veg","allergens":["peanuts"],"city":"Hyderabad","budget":500}'
-# Use the returned token as Authorization: Bearer TOKEN
-curl localhost:8000/api/restaurants/search -H 'Authorization: Bearer TOKEN' -G --data-urlencode 'veg=true' --data-urlencode 'max_price=300'
-```
-=======
-# twiggy-genie
-
