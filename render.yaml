@@ -6,17 +6,24 @@ services:
     buildCommand: pip install -r requirements.txt
     startCommand: uvicorn app.main:app --host 0.0.0.0 --port $PORT
     healthCheckPath: /health
+    # NOTE: Persistent disks require a paid Render instance.
+    # On Render's free tier, omit `disk` and use DATABASE_URL=sqlite:///./twiggy.db
+    # (data resets on redeploy/restart, and auto-seeding repopulates the catalog).
+    disk:
+      name: twiggy-sqlite-data
+      mountPath: /var/data
+      sizeGB: 1
     envVars:
       - key: ENVIRONMENT
         value: production
       - key: DATABASE_URL
-        fromDatabase:
-          name: twiggy-genie-db
-          property: connectionString
+        value: sqlite:////var/data/twiggy.db
       - key: ALLOWED_ORIGINS
-        value: https://twiggy-genie-frontend.vercel.app
+        value: https://twiggy-genie-frontend.vercel.app,https://twiggy-genie-frontend-qqq0ppq8b-personal-8f27.vercel.app
       - key: AUTH_SECRET_KEY
         generateValue: true
+      - key: ENABLE_ORDER_SIMULATOR
+        value: "true"
 
   - type: web
     name: twiggy-genie-mcp
@@ -30,9 +37,3 @@ services:
         sync: false
       - key: AUTH_SECRET_KEY
         generateValue: true
-
-databases:
-  - name: twiggy-genie-db
-    databaseName: twiggy_genie
-    user: twiggy
-    plan: free

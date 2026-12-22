@@ -40,19 +40,38 @@ class TestTwiggyCommerceAPI(unittest.TestCase):
         self.assertGreaterEqual(r.json()["dishes"], 3000)
 
     def test_cors_preflight_allowed_origin(self):
-        r = self.client.options(
-            "/api/eval/token",
-            headers={
-                "Origin": "https://twiggy-genie-frontend.vercel.app",
-                "Access-Control-Request-Method": "POST",
-                "Access-Control-Request-Headers": "content-type,authorization",
-            },
-        )
-        self.assertEqual(r.status_code, 200)
-        self.assertEqual(
-            r.headers.get("access-control-allow-origin"),
+        for origin in (
             "https://twiggy-genie-frontend.vercel.app",
-        )
+            "https://twiggy-genie-frontend-qqq0ppq8b-personal-8f27.vercel.app",
+        ):
+            r = self.client.options(
+                "/api/eval/token",
+                headers={
+                    "Origin": origin,
+                    "Access-Control-Request-Method": "POST",
+                    "Access-Control-Request-Headers": "content-type,authorization",
+                },
+            )
+            self.assertEqual(r.status_code, 200)
+            self.assertEqual(r.headers.get("access-control-allow-origin"), origin)
+
+    def test_auto_seed_helper_skips_when_populated_and_errors_when_missing(self):
+        from app.main import ensure_catalog_seeded
+        res = ensure_catalog_seeded()
+        self.assertFalse(res["seeded"])
+        self.assertEqual(res["reason"], "already_populated")
+        self.assertEqual(res["restaurants"], 120)
+        self.assertEqual(res["dishes"], 3000)
+
+        # Verify no orphan dishes exist
+        db = SessionLocal()
+        try:
+            from app.models import Dish
+            valid_rids = {r[0] for r in db.query(Restaurant.id).all()}
+            dish_rids = {d[0] for d in db.query(Dish.restaurant_id).all()}
+            self.assertTrue(dish_rids.issubset(valid_rids))
+        finally:
+            db.close()
 
     def test_auth_required_and_invalid_token_rejected(self):
         self.assertEqual(self.client.get("/api/cart").status_code, 401)

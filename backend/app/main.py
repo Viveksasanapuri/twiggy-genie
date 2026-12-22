@@ -4,7 +4,8 @@ import os
 import re
 import time
 import uuid
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, contextmanager
+from pathlib import Path
 from fastapi import FastAPI, Depends, HTTPException, Request, Query
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
@@ -34,6 +35,116 @@ logger = logging.getLogger("twiggy.api")
 
 ENVIRONMENT = os.getenv("ENVIRONMENT", "development").lower()
 ENABLE_SIMULATOR = os.getenv("ENABLE_ORDER_SIMULATOR", "true").lower() in ("1", "true", "yes")
+BACKEND_DATA_DIR = Path(__file__).resolve().parents[1] / "data"
+DEFAULT_RESTAURANTS_PATH = BACKEND_DATA_DIR / "restaurants.dev.json"
+DEFAULT_DISHES_PATH = BACKEND_DATA_DIR / "dishes.dev.csv"
+
+
+@contextmanager
+def _startup_seed_lock(lock_path: Path):
+    """Best-effort inter-process file lock so concurrent workers do not seed simultaneously."""
+    try:
+        import fcntl
+    except ImportError:
+        yield
+        return
+
+    lock_file = None
+    locked = False
+    try:
+        lock_path.parent.mkdir(parents=True, exist_ok=True)
+        lock_file = open(lock_path, "w", encoding="utf-8")
+        fcntl.flock(lock_file.fileno(), fcntl.LOCK_EX)
+        locked = True
+    except OSError:
+        if lock_file is not None:
+            lock_file.close()
+            lock_file = None
+
+    try:
+        yield
+    finally:
+        if lock_file is not None:
+            if locked:
+                try:
+                    fcntl.flock(lock_file.fileno(), fcntl.LOCK_UN)
+                except OSError:
+                    pass
+            lock_file.close()
+
+
+def ensure_catalog_seeded(
+    restaurants_path: Path = DEFAULT_RESTAURANTS_PATH,
+    dishes_path: Path = DEFAULT_DISHES_PATH,
+) -> dict:
+    """
+    Safely initialize catalog records on startup without deleting user/cart/order data.
+
+    - Both tables populated (> 0): skip seeding.
+    - Both tables empty (0): import existing JSON/CSV with replace=False.
+    - Partial catalog (one empty, one populated): safely merge missing records with replace=False.
+    """
+    from . import seed  # Local import avoids circular imports at module load time
+
+    lock_path = restaurants_path.parent / ".twiggy.seed.lock"
+    with _startup_seed_lock(lock_path):
+        db = SessionLocal()
+        try:
+            restaurant_count = db.query(Restaurant).count()
+            dish_count = db.query(Dish).count()
+        finally:
+            db.close()
+
+        if restaurant_count > 0 and dish_count > 0:
+            logger.info(
+                "Catalog already populated (%d restaurants, %d dishes) — skipping auto-seed.",
+                restaurant_count,
+                dish_count,
+            )
+            return {
+                "seeded": False,
+                "restaurants": restaurant_count,
+                "dishes": dish_count,
+                "reason": "already_populated",
+            }
+
+        missing = [str(p) for p in (restaurants_path, dishes_path) if not p.is_file()]
+        if missing:
+            raise FileNotFoundError(
+                f"Cannot auto-seed Twiggy Genie catalog; missing dataset file(s): {', '.join(missing)}"
+            )
+
+        if restaurant_count == 0 and dish_count == 0:
+            logger.info(
+                "Catalog is empty — auto-seeding from %s and %s (replace=False).",
+                restaurants_path,
+                dishes_path,
+            )
+            reason = "empty_catalog"
+        else:
+            logger.warning(
+                "Partial catalog detected (%d restaurants, %d dishes) — running non-destructive recovery seed (replace=False).",
+                restaurant_count,
+                dish_count,
+            )
+            reason = "partial_recovery"
+
+        seed.load(str(restaurants_path), str(dishes_path), replace=False)
+
+        db = SessionLocal()
+        try:
+            new_r = db.query(Restaurant).count()
+            new_d = db.query(Dish).count()
+        finally:
+            db.close()
+
+        logger.info("Auto-seed verified: %d restaurants, %d dishes in database.", new_r, new_d)
+        return {
+            "seeded": True,
+            "restaurants": new_r,
+            "dishes": new_d,
+            "reason": reason,
+        }
 
 
 def parse_allowed_origins() -> list[str]:
@@ -43,6 +154,7 @@ def parse_allowed_origins() -> list[str]:
         "http://127.0.0.1:5173",
         "http://localhost:4173",
         "https://twiggy-genie-frontend.vercel.app",
+        "https://twiggy-genie-frontend-qqq0ppq8b-personal-8f27.vercel.app",
     ]
     parsed = [o.strip().rstrip("/") for o in env_origins.split(",") if o.strip()]
     # Preserve order, deduplicate
@@ -67,6 +179,7 @@ async def _order_simulator():
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     ensure_schema()
+    ensure_catalog_seeded()
     task = asyncio.create_task(_order_simulator()) if ENABLE_SIMULATOR else None
     logger.info("Twiggy Commerce API started (env=%s)", ENVIRONMENT)
     try:
