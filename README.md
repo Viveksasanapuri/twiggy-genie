@@ -1,3 +1,4 @@
+
 # Twiggy Genie
 
 A Python-first reference implementation of a food-commerce API, an authenticated MCP server, and a React chat UI. Local development uses SQLite; production can use PostgreSQL by setting `DATABASE_URL`.
@@ -117,3 +118,6 @@ curl -X POST localhost:8000/api/eval/token -H 'Content-Type: application/json' -
 # Use the returned token as Authorization: Bearer TOKEN
 curl localhost:8000/api/restaurants/search -H 'Authorization: Bearer TOKEN' -G --data-urlencode 'veg=true' --data-urlencode 'max_price=300'
 ```
+=======
+# twiggy-genie
+
